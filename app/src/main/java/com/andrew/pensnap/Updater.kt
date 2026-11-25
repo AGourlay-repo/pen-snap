@@ -18,12 +18,12 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * Checks the latest GitHub release of the public pen-snap repo. Release tags are "v<versionCode>",
- * e.g. v2, with the APK attached. If it is newer than this install, downloads it and hands it to
- * Android's installer (Android always asks the user to confirm).
+ * Reads dist/update.json from the public pen-snap repo: {"versionCode": 3, "name": "v3", "apk": "<url>"}.
+ * If it is newer than this install, downloads the APK and hands it to Android's installer
+ * (Android always asks the user to confirm).
  */
 object Updater {
-    private const val LATEST = "https://api.github.com/repos/AGourlay-repo/pen-snap/releases/latest"
+    private const val LATEST = "https://raw.githubusercontent.com/AGourlay-repo/pen-snap/main/dist/update.json"
     private val main = Handler(Looper.getMainLooper())
 
     data class Release(val code: Int, val name: String, val apkUrl: String)
@@ -38,18 +38,14 @@ object Updater {
         Thread {
             try {
                 val c = URL(LATEST).openConnection() as HttpURLConnection
-                c.setRequestProperty("Accept", "application/vnd.github+json")
+                c.useCaches = false
+                c.setRequestProperty("Cache-Control", "no-cache")
                 c.connectTimeout = 10000; c.readTimeout = 15000
                 if (c.responseCode == 404) { main.post { cb(null, null) }; return@Thread }
                 val j = JSONObject(c.inputStream.bufferedReader().readText())
-                val code = j.getString("tag_name").trimStart('v', 'V').toIntOrNull() ?: 0
-                val assets = j.getJSONArray("assets")
-                var url: String? = null
-                for (i in 0 until assets.length()) {
-                    val a = assets.getJSONObject(i)
-                    if (a.getString("name").endsWith(".apk")) url = a.getString("browser_download_url")
-                }
-                val name = j.optString("name").ifBlank { j.getString("tag_name") }
+                val code = j.getInt("versionCode")
+                val url: String? = j.optString("apk").ifBlank { null }
+                val name = j.optString("name").ifBlank { "v$code" }
                 val r = if (url != null && code > currentCode(ctx)) Release(code, name, url) else null
                 main.post { cb(r, null) }
             } catch (e: Exception) {

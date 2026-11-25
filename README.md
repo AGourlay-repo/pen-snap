@@ -14,8 +14,9 @@ Build: `gradle assembleRelease` with Android SDK 35 (local.properties `sdk.dir=.
 Signed with `pensnap.keystore` (kept in Claude project files only; password goes in local.properties as `pensnap.storePassword`) so new versions install over old ones. Keep the keystore.
 
 ## Updates
-The app checks `https://api.github.com/repos/AGourlay-repo/pen-snap/releases/latest`.
-To ship an update: bump `versionCode` in app/build.gradle.kts, build, and publish a GitHub release
-tagged `v<versionCode>` (e.g. `v3`) with the APK attached. The tablet shows "Install update".
-The signing keystore is NOT in the public repo (it lives in the Claude project files); every release
-must be signed with the same key or Android will refuse the update.
+The app reads `https://raw.githubusercontent.com/AGourlay-repo/pen-snap/main/dist/update.json`.
+To ship an update: bump `versionCode` in app/build.gradle.kts, build, copy the signed APK to
+`dist/PenSnap-v<code>.apk`, update `dist/update.json` (versionCode, name, apk URL), and push to main.
+The tablet then shows "Install update".
+The signing keystore is NOT in the public repo (it lives in the Claude project files); every update
+must be signed with the same key or Android will refuse it.
