@@ -13,7 +13,7 @@ import android.view.View
 import kotlin.math.abs
 import kotlin.math.max
 
-enum class Tool { PEN, HIGHLIGHT, TEXT }
+enum class Tool { PEN, HIGHLIGHT, TEXT, ERASE }
 
 class DrawView(ctx: Context, private val base: Bitmap) : View(ctx) {
 
@@ -31,6 +31,11 @@ class DrawView(ctx: Context, private val base: Bitmap) : View(ctx) {
 
     private val toImage = Matrix()
     private val toView = Matrix()
+    private val fit = Matrix()      // image fitted to the view
+    private val zoom = Matrix()     // pinch zoom/pan on top of that
+    private var pinching = false
+    private var pinchDist = 0f
+    private var pinchX = 0f; private var pinchY = 0f
     private var stylusSeen = false
     private var current: Item.Stroke? = null
     private var lastX = 0f; private var lastY = 0f
@@ -57,9 +62,56 @@ class DrawView(ctx: Context, private val base: Bitmap) : View(ctx) {
         val s = minOf(w.toFloat() / base.width, h.toFloat() / base.height)
         val dx = (w - base.width * s) / 2f
         val dy = (h - base.height * s) / 2f
-        toView.reset(); toView.postScale(s, s); toView.postTranslate(dx, dy)
+        fit.reset(); fit.postScale(s, s); fit.postTranslate(dx, dy)
+        zoom.reset()
+        updateMatrix()
+    }
+
+    private fun updateMatrix() {
+        toView.set(fit); toView.postConcat(zoom)
         toView.invert(toImage)
     }
+
+    fun zoomed(): Boolean { val v = FloatArray(9); zoom.getValues(v); return v[Matrix.MSCALE_X] > 1.01f }
+    fun resetZoom() { zoom.reset(); updateMatrix(); invalidate() }
+
+    /** Keep zoom between 1x and 8x and stop the picture sliding off screen. */
+    private fun clampZoom() {
+        val v = FloatArray(9); zoom.getValues(v)
+        val sc = v[Matrix.MSCALE_X]
+        if (sc < 1f) { zoom.reset(); return }
+        if (sc > 8f) { zoom.postScale(8f / sc, 8f / sc, width / 2f, height / 2f) }
+        val r = RectF(0f, 0f, base.width.toFloat(), base.height.toFloat())
+        fit.mapRect(r); zoom.mapRect(r)
+        var dx = 0f; var dy = 0f
+        if (r.width() <= width) dx = width / 2f - r.centerX()
+        else if (r.left > 0) dx = -r.left else if (r.right < width) dx = width - r.right
+        if (r.height() <= height) dy = height / 2f - r.centerY()
+        else if (r.top > 0) dy = -r.top else if (r.bottom < height) dy = height - r.bottom
+        zoom.postTranslate(dx, dy)
+    }
+
+    private fun pinchStart(e: MotionEvent) {
+        pinching = true
+        // Drop a stroke that the first finger had just started.
+        current?.let { items.remove(it) }; current = null
+        dragText = null
+        pinchDist = dist(e); pinchX = midX(e); pinchY = midY(e)
+        invalidate()
+    }
+
+    private fun pinchMove(e: MotionEvent) {
+        if (e.pointerCount < 2) return
+        val d = dist(e); val mx = midX(e); val my = midY(e)
+        if (pinchDist > 10f && d > 10f) zoom.postScale(d / pinchDist, d / pinchDist, mx, my)
+        zoom.postTranslate(mx - pinchX, my - pinchY)
+        pinchDist = d; pinchX = mx; pinchY = my
+        clampZoom(); updateMatrix(); invalidate()
+    }
+
+    private fun dist(e: MotionEvent) = kotlin.math.hypot(e.getX(0) - e.getX(1), e.getY(0) - e.getY(1))
+    private fun midX(e: MotionEvent) = (e.getX(0) + e.getX(1)) / 2f
+    private fun midY(e: MotionEvent) = (e.getY(0) + e.getY(1)) / 2f
 
     override fun onDraw(canvas: Canvas) {
         canvas.drawColor(0xFF202020.toInt())
@@ -123,7 +175,20 @@ class DrawView(ctx: Context, private val base: Bitmap) : View(ctx) {
         val type = e.getToolType(0)
         val isStylus = type == MotionEvent.TOOL_TYPE_STYLUS || type == MotionEvent.TOOL_TYPE_ERASER
         if (isStylus) stylusSeen = true
-        // Once the pen has been used, ignore fingers/palm so resting a hand doesn't scribble.
+
+        // Two fingers = pinch to zoom and move around. Lasts until every finger is lifted.
+        if (!isStylus) {
+            if (e.actionMasked == MotionEvent.ACTION_POINTER_DOWN && e.pointerCount == 2) { pinchStart(e); return true }
+            if (pinching) {
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_MOVE -> pinchMove(e)
+                    MotionEvent.ACTION_POINTER_UP -> if (e.pointerCount <= 2) { /* wait for the last finger */ }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> pinching = false
+                }
+                return true
+            }
+        }
+        // Once the pen has been used, a single finger/palm doesn't draw, so resting a hand doesn't scribble.
         if (stylusSeen && !isStylus) return true
         if (e.pointerCount > 1) return true
 
@@ -134,6 +199,7 @@ class DrawView(ctx: Context, private val base: Bitmap) : View(ctx) {
             erasing = type == MotionEvent.TOOL_TYPE_ERASER ||
                 (e.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
         }
+        if (tool == Tool.ERASE) erasing = true
         if (erasing) {
             if (e.actionMasked != MotionEvent.ACTION_UP) eraseAt(x, y)
             return true

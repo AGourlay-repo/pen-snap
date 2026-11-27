@@ -55,6 +55,7 @@ class EditorActivity : Activity() {
         toolButtons[Tool.PEN] = button("Pen", 0xFF444444.toInt()) { setTool(Tool.PEN) }.also { bar.addView(it) }
         toolButtons[Tool.HIGHLIGHT] = button("Highlight", 0xFF444444.toInt()) { setTool(Tool.HIGHLIGHT) }.also { bar.addView(it) }
         toolButtons[Tool.TEXT] = button("Text", 0xFF444444.toInt()) { setTool(Tool.TEXT) }.also { bar.addView(it) }
+        toolButtons[Tool.ERASE] = button("Eraser", 0xFF444444.toInt()) { setTool(Tool.ERASE) }.also { bar.addView(it) }
         bar.addView(gap())
         for (c in listOf(Color.RED, Color.BLACK, Color.WHITE, 0xFF2563EB.toInt(), 0xFF16A34A.toInt(), 0xFFFACC15.toInt())) {
             val v = View(this).apply {
@@ -69,6 +70,7 @@ class EditorActivity : Activity() {
         }
         bar.addView(gap())
         bar.addView(button("↶ Undo", 0xFF444444.toInt()) { draw.undo() })
+        bar.addView(button("Fit", 0xFF444444.toInt()) { draw.resetZoom() })
         bar.addView(button("Share", 0xFF444444.toInt()) { share() })
         bar.addView(button("Send to Mac", 0xFF444444.toInt()) { sendToMac(it) })
         bar.addView(button("Copy", 0xFF2563EB.toInt()) { copy() }.apply { textSize = 18f })

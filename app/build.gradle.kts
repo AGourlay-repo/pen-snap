@@ -11,8 +11,8 @@ android {
         applicationId = "com.andrew.pensnap"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "4"
+        versionCode = 5
+        versionName = "5"
     }
     // Signing key and password live outside the public repo (local.properties: pensnap.storePassword=...).
     val props = Properties().apply {
