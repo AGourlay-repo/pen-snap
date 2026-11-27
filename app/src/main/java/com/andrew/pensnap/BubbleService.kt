@@ -92,6 +92,7 @@ class BubbleService : Service() {
         showBubble()
         running = true
         instance = this
+        link = WifiLink.Host(applicationContext).also { try { it.start() } catch (_: Exception) {} }
         return START_NOT_STICKY
     }
 
@@ -202,6 +203,14 @@ class BubbleService : Service() {
         }, 350)
     }
 
+    private var link: WifiLink.Host? = null
+
+    /** Called by the editor when it opens a shot sent from the Mac. */
+    fun editorOpened() {
+        busy = true
+        bubble?.visibility = View.INVISIBLE
+    }
+
     /** Called by the editor when it closes. */
     fun editorClosed() {
         busy = false
@@ -274,6 +283,7 @@ class BubbleService : Service() {
     override fun onDestroy() {
         running = false
         instance = null
+        link?.stop(); link = null
         bubble?.let { try { wm.removeView(it) } catch (_: Exception) {} }
         bubble = null
         display?.release(); display = null

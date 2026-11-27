@@ -87,7 +87,7 @@ class MainActivity : Activity() {
                 }
             }
             BubbleService.running -> {
-                status.text = "The pen bubble is on.\n\nTap it any time to grab the screen, draw or add text, then tap Copy.\n\nDrag the bubble to move it. Turn it off here or from the notification."
+                status.text = "The pen bubble is on.\n\nTap it any time to grab the screen, draw or add text, then tap Copy or Send to Mac.\n\nShots sent from the Mac (PinShot) pop up as a notification while the bubble is on. Both need the same Wi-Fi.\n\nDrag the bubble to move it. Turn it off here or from the notification."
                 button.text = "Turn bubble off"
                 button.setOnClickListener {
                     stopService(Intent(this, BubbleService::class.java))

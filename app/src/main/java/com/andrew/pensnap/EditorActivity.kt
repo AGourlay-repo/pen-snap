@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -32,6 +33,11 @@ class EditorActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        intent?.getStringExtra(WifiLink.EXTRA_FILE)?.let { path ->
+            // Opened from a "Screenshot from your Mac" notification.
+            BitmapFactory.decodeFile(path)?.let { ShotHolder.bitmap = it }
+            BubbleService.instance?.editorOpened()
+        }
         val shot = ShotHolder.bitmap
         if (shot == null) { finish(); return }
         dp = resources.displayMetrics.density
@@ -64,6 +70,7 @@ class EditorActivity : Activity() {
         bar.addView(gap())
         bar.addView(button("↶ Undo", 0xFF444444.toInt()) { draw.undo() })
         bar.addView(button("Share", 0xFF444444.toInt()) { share() })
+        bar.addView(button("Send to Mac", 0xFF444444.toInt()) { sendToMac(it) })
         bar.addView(button("Copy", 0xFF2563EB.toInt()) { copy() }.apply { textSize = 18f })
 
         val scroller = HorizontalScrollView(this).apply {
@@ -84,7 +91,7 @@ class EditorActivity : Activity() {
     private fun px(v: Int) = (v * dp).toInt()
     private fun gap() = View(this).apply { layoutParams = LinearLayout.LayoutParams(px(16), 1) }
 
-    private fun button(label: String, bg: Int, onClick: () -> Unit) = Button(this).apply {
+    private fun button(label: String, bg: Int, onClick: (Button) -> Unit): Button = Button(this).apply {
         text = label
         isAllCaps = false
         textSize = 16f
@@ -95,7 +102,7 @@ class EditorActivity : Activity() {
         tag = bg
         layoutParams = LinearLayout.LayoutParams(-2, px(44)).apply { setMargins(px(3), 0, px(3), 0) }
         stateListAnimator = null
-        setOnClickListener { onClick() }
+        setOnClickListener { onClick(this) }
     }
 
     private fun highlight(b: Button, on: Boolean) {
@@ -178,6 +185,28 @@ class EditorActivity : Activity() {
         } catch (e: Exception) {
             Toast.makeText(this, "Share failed: ${e.message}", Toast.LENGTH_LONG).show()
         }
+    }
+
+    private fun sendToMac(b: Button) {
+        b.isEnabled = false; b.text = "Sending…"
+        val bmp = draw.render()
+        Thread {
+            val err = try { WifiLink.sendToMac(bmp); null } catch (e: Exception) { e.message ?: "unknown error" }
+            runOnUiThread {
+                b.isEnabled = true; b.text = "Send to Mac"
+                Toast.makeText(this, err ?: "Sent to Mac", if (err == null) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
+            }
+        }.start()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        // A new shot from the Mac while the editor is already open: swap to it.
+        val path = intent.getStringExtra(WifiLink.EXTRA_FILE) ?: return
+        val bmp = BitmapFactory.decodeFile(path) ?: return
+        ShotHolder.bitmap = bmp
+        setIntent(Intent())
+        recreate()
     }
 
     override fun onDestroy() {
