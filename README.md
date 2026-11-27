@@ -28,7 +28,7 @@ must be signed with the same key or Android will refuse it.
 Pen Snap and PinShot (the Mac menu bar app) find each other on the same Wi-Fi with Bonjour, no setup.
 - **Tablet to Mac:** "Send to Mac" in the editor. The shot opens as a pin in PinShot.
 - **Mac to tablet:** PinShot menu "Send to Tablet" or ⌃⌥⌘T sends the clipboard image, or the newest screenshot if
-  the clipboard has none. Each pin also has a 📲 button. The tablet shows a notification; tap it to open the editor.
+  the clipboard has none. Each pin also has a 📲 button. The shot opens straight away in the editor (a notification is the backup).
 - Works only while the pen bubble is on (the bubble's service does the listening) and both are on the same network.
 - Service types: Mac `_pensnap-mac._tcp`, tablet `_pensnap-tab._tcp`. Wire format both ways:
   `PSNP` + 8-byte big-endian length + image bytes; the receiver answers `OK`. Code: `WifiLink.kt`.

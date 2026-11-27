@@ -133,7 +133,14 @@ object WifiLink {
                 }
             }
             s.getOutputStream().apply { write("OK".toByteArray()); flush() }
-            notify(f)
+            // Open it straight away (allowed because Pen Snap has the "display over other apps" permission).
+            // The notification is a backup in case Android blocks the direct open.
+            try {
+                ctx.startActivity(Intent(ctx, EditorActivity::class.java)
+                    .putExtra(EXTRA_FILE, f.absolutePath)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (_: Exception) {}
+            try { notify(f) } catch (_: Exception) {}
         }
 
         private fun notify(f: File) {
