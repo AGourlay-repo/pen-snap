@@ -45,8 +45,13 @@ class DrawView(ctx: Context, private val base: Bitmap) : View(ctx) {
     private var erasing = false
     private val imgUnit get() = max(base.width, base.height) / 1000f
 
+    /** How far the view is zoomed in (1 = fitted to the screen). */
+    private fun zoomScale(): Float { val v = FloatArray(9); zoom.getValues(v); return max(1f, v[Matrix.MSCALE_X]) }
+
+    /** Pen width in picture pixels. Divided by the zoom so the pen looks the same size on screen
+     *  however far you zoom in, which lets you draw finer detail when zoomed. */
     private fun strokeWidth(): Float {
-        val w = floatArrayOf(3f, 6f, 12f)[sizeLevel] * imgUnit
+        val w = floatArrayOf(3f, 6f, 12f)[sizeLevel] * imgUnit / zoomScale()
         return if (tool == Tool.HIGHLIGHT) w * 4f else w
     }
     fun textSize(): Float = floatArrayOf(22f, 34f, 52f)[sizeLevel] * imgUnit
@@ -72,7 +77,7 @@ class DrawView(ctx: Context, private val base: Bitmap) : View(ctx) {
         toView.invert(toImage)
     }
 
-    fun zoomed(): Boolean { val v = FloatArray(9); zoom.getValues(v); return v[Matrix.MSCALE_X] > 1.01f }
+    fun zoomed(): Boolean = zoomScale() > 1.01f
     fun resetZoom() { zoom.reset(); updateMatrix(); invalidate() }
 
     /** Keep zoom between 1x and 8x and stop the picture sliding off screen. */
@@ -157,7 +162,7 @@ class DrawView(ctx: Context, private val base: Bitmap) : View(ctx) {
     private fun mapToImage(x: Float, y: Float): FloatArray = floatArrayOf(x, y).also { toImage.mapPoints(it) }
 
     private fun eraseAt(x: Float, y: Float) {
-        val r = 10f * imgUnit
+        val r = 10f * imgUnit / zoomScale()
         val hit = items.lastOrNull {
             when (it) {
                 is Item.Text -> textBounds(it).contains(x, y)
