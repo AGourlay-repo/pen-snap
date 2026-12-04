@@ -127,7 +127,7 @@ internal class PdfHost(private val context: Context) {
             if (token != null) { output.write(token); output.flush() }
             return
         }
-        if (operation !in "DFA") return
+        if (operation !in "DFMA") return
         val authorization = input.fixed(32)
         if (!inbox.authenticates(authorization)) { output.status(PdfProtocol.REJECTED); return }
         output.status(PdfProtocol.OK)
@@ -153,8 +153,8 @@ internal class PdfHost(private val context: Context) {
         val id = String(input.fixed(36), Charsets.US_ASCII)
         if (!PdfProtocol.validId(id)) { output.status(PdfProtocol.REJECTED); return }
         when (operation) {
-            'F' -> {
-                val (status, ink) = inbox.fetch(id, authorization)
+            'F', 'M' -> {
+                val (status, ink) = inbox.fetch(id, authorization, richSupported = operation == 'M')
                 output.status(status)
                 if (ink != null) output.frame(ink)
             }

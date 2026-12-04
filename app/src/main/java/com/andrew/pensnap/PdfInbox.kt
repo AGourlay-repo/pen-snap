@@ -131,23 +131,24 @@ internal class PdfInbox(private val context: Context) {
 
     @Synchronized fun job(id: String): Job? = current?.takeIf { it.meta.id == id && it.file.isFile }
 
-    @Synchronized fun readDraft(id: String): List<PdfProtocol.Stroke> {
+    @Synchronized fun readDraft(id: String): List<PdfProtocol.Mark> {
         val job = job(id) ?: return emptyList()
         return read(draft(job))?.let { PdfProtocol.decodeInk(it, job.meta.pages) } ?: emptyList()
     }
 
-    @Synchronized fun updateDraft(id: String, ink: List<PdfProtocol.Stroke>, send: Boolean) {
+    @Synchronized fun updateDraft(id: String, ink: List<PdfProtocol.Mark>, send: Boolean) {
         val job = job(id) ?: error("Document was removed")
         check(job.phase == Phase.EDITING && (!send || ink.isNotEmpty()))
         write(draft(job), PdfProtocol.encodeInk(ink, job.meta.pages))
         if (send) keep(job.copy(phase = Phase.READY))
     }
 
-    @Synchronized fun fetch(id: String, authorization: ByteArray): Pair<Int, ByteArray?> {
+    @Synchronized fun fetch(id: String, authorization: ByteArray, richSupported: Boolean): Pair<Int, ByteArray?> {
         if (!authenticates(authorization)) return PdfProtocol.REJECTED to null
         val active = job(id) ?: return PdfProtocol.MISSING to null
         if (active.phase != Phase.READY) return PdfProtocol.WAITING to null
         val ink = read(draft(active)) ?: return PdfProtocol.WAITING to null
+        if (!richSupported && PdfProtocol.isRichInk(ink)) return PdfProtocol.UPDATE_REQUIRED to null
         return PdfProtocol.OK to ink
     }
 

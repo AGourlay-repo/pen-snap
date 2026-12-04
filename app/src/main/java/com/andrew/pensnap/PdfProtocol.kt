@@ -15,10 +15,12 @@ internal object PdfProtocol {
     const val MAX_STROKES = 1_600
     const val MAX_POINTS = 100_000
     const val MAX_STROKE_POINTS = 4_096
+    const val MAX_TEXT = 400
     const val OK = 1
     const val WAITING = 2
     const val MISSING = 3
     const val REJECTED = 0
+    const val UPDATE_REQUIRED = 4
 
     private val magic = "PSDF".toByteArray(Charsets.US_ASCII)
     private const val alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -48,7 +50,17 @@ internal object PdfProtocol {
         }
     }
 
-    data class Stroke(val page: Int, val points: List<Float>)
+    sealed interface Mark {
+        val page: Int
+        data class Stroke(
+            override val page: Int, val points: List<Float>, val rgb: Int = 0xC21F30,
+            val width: Float? = null, val alpha: Int = 255
+        ) : Mark
+        data class Label(
+            override val page: Int, val x: Float, val y: Float,
+            val text: String, val rgb: Int, val size: Float
+        ) : Mark
+    }
 
     fun validId(id: String): Boolean = runCatching { UUID.fromString(id).toString() == id }.getOrDefault(false)
     fun digest(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(bytes)
@@ -107,45 +119,94 @@ internal object PdfProtocol {
         flush()
     }
 
-    fun encodeInk(strokes: List<Stroke>, pages: Int): ByteArray {
-        validateInk(strokes, pages)
-        val all = JSONArray()
-        for (stroke in strokes) {
-            val coordinates = JSONArray()
-            for (point in stroke.points) coordinates.put(kotlin.math.round(point * 100_000) / 100_000.0)
-            all.put(JSONObject().put("page", stroke.page).put("points", coordinates))
+    fun encodeInk(marks: List<Mark>, pages: Int): ByteArray {
+        validateInk(marks, pages)
+        val entries = JSONArray()
+        for (mark in marks) {
+            val entry = JSONObject().put("page", mark.page)
+            when (mark) {
+                is Mark.Stroke -> {
+                    val points = JSONArray()
+                    mark.points.forEach { points.put(compact(it)) }
+                    entry.put("type", "stroke").put("points", points).put("rgb", mark.rgb)
+                        .put("width", compact(mark.width ?: .004f)).put("alpha", mark.alpha)
+                }
+                is Mark.Label -> entry.put("type", "text").put("text", mark.text).put("x", compact(mark.x))
+                    .put("y", compact(mark.y)).put("rgb", mark.rgb).put("size", compact(mark.size))
+            }
+            entries.put(entry)
         }
-        return JSONObject().put("strokes", all).toString().toByteArray(Charsets.UTF_8)
+        return JSONObject().put("revision", 2).put("marks", entries).toString().toByteArray(Charsets.UTF_8)
             .also { require(it.size <= MAX_INK) }
     }
 
-    fun decodeInk(bytes: ByteArray, pages: Int): List<Stroke> {
+    fun decodeInk(bytes: ByteArray, pages: Int): List<Mark> {
         require(bytes.size in 1..MAX_INK)
-        val all = JSONObject(String(bytes, Charsets.UTF_8)).getJSONArray("strokes")
+        val json = JSONObject(String(bytes, Charsets.UTF_8))
+        val revision = json.optInt("revision", 1)
+        require(revision in 1..2)
+        val all = json.getJSONArray(if (revision == 1) "strokes" else "marks")
         require(all.length() <= MAX_STROKES)
-        val strokes = List(all.length()) { index ->
+        var pointCount = 0
+        val marks = List(all.length()) { index ->
             val item = all.getJSONObject(index)
-            val page = item.get("page")
-            require(page is Int)
-            val coordinates = item.getJSONArray("points")
-            require(coordinates.length() in 2..(MAX_STROKE_POINTS * 2))
-            Stroke(page, List(coordinates.length()) { p ->
-                val coordinate = coordinates.get(p)
-                require(coordinate is Number)
-                val value = coordinate.toDouble()
-                require(value.isFinite() && value in 0.0..1.0)
-                value.toFloat()
-            })
+            val page = integer(item, "page")
+            val type = if (revision == 1) "stroke" else item.getString("type")
+            when (type) {
+                "stroke" -> {
+                    val coordinates = item.getJSONArray("points")
+                    require(coordinates.length() in 2..(MAX_STROKE_POINTS * 2))
+                    pointCount += coordinates.length() / 2
+                    require(pointCount <= MAX_POINTS)
+                    val points = List(coordinates.length()) { p -> number(coordinates.get(p), 0f..1f) }
+                    if (revision == 1) Mark.Stroke(page, points)
+                    else Mark.Stroke(page, points, integer(item, "rgb"),
+                        number(item.get("width"), .0001f..0.08f), integer(item, "alpha"))
+                }
+                "text" -> Mark.Label(page, number(item.get("x"), 0f..1f), number(item.get("y"), 0f..1f),
+                    item.getString("text"), integer(item, "rgb"), number(item.get("size"), .005f..0.10f))
+                else -> error("Unknown PDF markup type")
+            }
         }
-        validateInk(strokes, pages)
-        return strokes
+        validateInk(marks, pages)
+        return marks
     }
 
-    private fun validateInk(strokes: List<Stroke>, pages: Int) {
-        require(strokes.size <= MAX_STROKES && strokes.sumOf { it.points.size / 2 } <= MAX_POINTS)
-        for (stroke in strokes) {
-            require(stroke.page in 0 until pages && stroke.points.size in 2..(MAX_STROKE_POINTS * 2) &&
-                stroke.points.size % 2 == 0 && stroke.points.all { it.isFinite() && it in 0f..1f })
+    fun isRichInk(bytes: ByteArray): Boolean = JSONObject(String(bytes, Charsets.UTF_8)).optInt("revision", 1) == 2
+
+    private fun compact(value: Float): Double = kotlin.math.round(value * 100_000) / 100_000.0
+
+    private fun integer(json: JSONObject, key: String): Int {
+        val value = json.get(key)
+        require(value is Int)
+        return value
+    }
+
+    private fun number(raw: Any, limits: ClosedFloatingPointRange<Float>): Float {
+        require(raw is Number)
+        val value = raw.toFloat()
+        require(value.isFinite() && value in limits)
+        return value
+    }
+
+    private fun validateInk(marks: List<Mark>, pages: Int) {
+        require(marks.size <= MAX_STROKES)
+        var total = 0
+        for (mark in marks) {
+            require(mark.page in 0 until pages)
+            when (mark) {
+                is Mark.Stroke -> {
+                    total += mark.points.size / 2
+                    require(total <= MAX_POINTS && mark.points.size in 2..(MAX_STROKE_POINTS * 2) &&
+                        mark.points.size % 2 == 0 && mark.points.all { it.isFinite() && it in 0f..1f })
+                    require(mark.rgb in 0..0xFFFFFF && mark.alpha in 1..255 &&
+                        (mark.width == null || mark.width.isFinite() && mark.width in .0001f..0.08f))
+                }
+                is Mark.Label -> require(mark.text.isNotBlank() && mark.text.length <= MAX_TEXT &&
+                    mark.text.none { it.isISOControl() && it != '\n' && it != '\t' } &&
+                    mark.rgb in 0..0xFFFFFF && mark.size.isFinite() && mark.size in .005f..0.10f &&
+                    mark.x.isFinite() && mark.x in 0f..1f && mark.y.isFinite() && mark.y in 0f..1f)
+            }
         }
     }
 }

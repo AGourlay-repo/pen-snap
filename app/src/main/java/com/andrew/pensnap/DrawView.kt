@@ -16,9 +16,14 @@ import kotlin.math.max
 enum class Tool { PEN, HIGHLIGHT, TEXT, ERASE }
 
 class DrawView(ctx: Context, private val base: Bitmap) : View(ctx) {
+    internal var pdfPointBudget: (() -> Int)? = null
+    internal var canAddText: (() -> Boolean)? = null
+    internal var onItemsChanged: (() -> Unit)? = null
+    internal var editingEnabled = true
+    private var pointLimit = 0
 
     sealed class Item {
-        class Stroke(val path: Path, val paint: Paint) : Item()
+        class Stroke(val path: Path, val paint: Paint, val samples: MutableList<Float>? = null) : Item()
         class Text(var text: String, var x: Float, var y: Float, val paint: Paint) : Item()
     }
 
@@ -41,6 +46,7 @@ class DrawView(ctx: Context, private val base: Bitmap) : View(ctx) {
     private var lastX = 0f; private var lastY = 0f
     private var dragText: Item.Text? = null
     private var dragMoved = false
+    private var textGesture = false
     private var downX = 0f; private var downY = 0f
     private var erasing = false
     private val imgUnit get() = max(base.width, base.height) / 1000f
@@ -80,6 +86,18 @@ class DrawView(ctx: Context, private val base: Bitmap) : View(ctx) {
     fun zoomed(): Boolean = zoomScale() > 1.01f
     fun resetZoom() { zoom.reset(); updateMatrix(); invalidate() }
 
+    internal fun fitWidth() {
+        val frame = RectF(0f, 0f, base.width.toFloat(), base.height.toFloat())
+        fit.mapRect(frame)
+        if (frame.width() <= 0f || width <= 0) return
+        val scale = (width / frame.width()).coerceIn(1f, 8f)
+        zoom.setScale(scale, scale, width / 2f, frame.top)
+        zoom.postTranslate(0f, -frame.top)
+        clampZoom()
+        updateMatrix()
+        invalidate()
+    }
+
     /** Keep zoom between 1x and 8x and stop the picture sliding off screen. */
     private fun clampZoom() {
         val v = FloatArray(9); zoom.getValues(v)
@@ -100,7 +118,9 @@ class DrawView(ctx: Context, private val base: Bitmap) : View(ctx) {
         pinching = true
         // Drop a stroke that the first finger had just started.
         current?.let { items.remove(it) }; current = null
+        if (dragText != null && dragMoved) notifyChange()
         dragText = null
+        textGesture = false
         pinchDist = dist(e); pinchX = midX(e); pinchY = midY(e)
         invalidate()
     }
@@ -128,10 +148,13 @@ class DrawView(ctx: Context, private val base: Bitmap) : View(ctx) {
 
     private fun drawContent(c: Canvas) {
         c.drawBitmap(base, 0f, 0f, null)
+        val checkpoint = c.save()
+        if (pdfPointBudget != null) c.clipRect(0f, 0f, base.width.toFloat(), base.height.toFloat())
         for (it in items) when (it) {
             is Item.Stroke -> c.drawPath(it.path, it.paint)
             is Item.Text -> drawText(c, it)
         }
+        c.restoreToCount(checkpoint)
     }
 
     private fun drawText(c: Canvas, t: Item.Text) {
@@ -157,7 +180,95 @@ class DrawView(ctx: Context, private val base: Bitmap) : View(ctx) {
         return out
     }
 
-    fun undo() { if (items.isNotEmpty()) { items.removeAt(items.size - 1); invalidate() } }
+    fun undo() {
+        if (editingEnabled && items.isNotEmpty()) {
+            items.removeAt(items.size - 1)
+            notifyChange()
+        }
+    }
+
+    internal fun putText(text: String, x: Float, y: Float, existing: Item.Text?) {
+        if (!editingEnabled || existing != null && existing !in items) return
+        val valid = if (pdfPointBudget == null) text else text.filter { !it.isISOControl() || it == '\n' || it == '\t' }
+        if (existing != null) {
+            if (valid.isEmpty()) items.remove(existing) else existing.text = valid
+        } else if (valid.isNotBlank() && canAddText?.invoke() != false) {
+            items.add(Item.Text(valid, x, y, newTextPaint()))
+        } else return
+        notifyChange()
+    }
+
+    internal fun markup(page: Int): List<PdfProtocol.Mark> = items.mapNotNull { item ->
+        when (item) {
+            is Item.Stroke -> item.samples?.let { samples ->
+                PdfProtocol.Mark.Stroke(page, samples.toList(), item.paint.color and 0xFFFFFF,
+                    (item.paint.strokeWidth / (imgUnit * 1000)).coerceIn(.0001f, 0.08f), item.paint.alpha)
+            }
+            is Item.Text -> PdfProtocol.Mark.Label(page, normalizedX(item.x), normalizedY(item.y), item.text,
+                item.paint.color and 0xFFFFFF, item.paint.textSize / (imgUnit * 1000))
+        }
+    }
+
+    internal fun restoreMarkup(marks: List<PdfProtocol.Mark>) {
+        items.clear()
+        for (mark in marks) when (mark) {
+            is PdfProtocol.Mark.Stroke -> {
+                val points = mark.points
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeJoin = Paint.Join.ROUND
+                    strokeCap = if (mark.alpha == 255) Paint.Cap.ROUND else Paint.Cap.SQUARE
+                    color = mark.rgb or 0xFF000000.toInt()
+                    alpha = mark.alpha
+                    strokeWidth = (mark.width ?: .004f) * imgUnit * 1000
+                }
+                val path = Path().apply {
+                    var x = points[0] * base.width
+                    var y = points[1] * base.height
+                    moveTo(x, y)
+                    lineTo(x + 0.1f, y + 0.1f)
+                    for (index in 2 until points.size step 2) {
+                        val nextX = points[index] * base.width
+                        val nextY = points[index + 1] * base.height
+                        quadTo(x, y, (x + nextX) / 2, (y + nextY) / 2)
+                        x = nextX
+                        y = nextY
+                    }
+                    lineTo(x, y)
+                }
+                items.add(Item.Stroke(path, paint, points.toMutableList()))
+            }
+            is PdfProtocol.Mark.Label -> {
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = mark.rgb or 0xFF000000.toInt()
+                    textSize = mark.size * imgUnit * 1000
+                    isFakeBoldText = true
+                    setShadowLayer(textSize / 10f, 0f, 0f, if (Color.luminance(color) > 0.5f) Color.BLACK else Color.WHITE)
+                }
+                items.add(Item.Text(mark.text, mark.x * base.width, mark.y * base.height, paint))
+            }
+        }
+        invalidate()
+    }
+
+    private fun normalizedX(x: Float) = (x / base.width).coerceIn(0f, 1f)
+    private fun normalizedY(y: Float) = (y / base.height).coerceIn(0f, 1f)
+
+    private fun notifyChange() {
+        invalidate()
+        onItemsChanged?.invoke()
+    }
+
+    private fun sample(stroke: Item.Stroke, x: Float, y: Float): Boolean {
+        val samples = stroke.samples ?: return true
+        if (samples.size / 2 >= pointLimit) return false
+        val nx = normalizedX(x)
+        val ny = normalizedY(y)
+        if (samples.size >= 2 && nx == samples[samples.size - 2] && ny == samples.last()) return false
+        samples.add(nx)
+        samples.add(ny)
+        return true
+    }
 
     private fun mapToImage(x: Float, y: Float): FloatArray = floatArrayOf(x, y).also { toImage.mapPoints(it) }
 
@@ -173,7 +284,7 @@ class DrawView(ctx: Context, private val base: Bitmap) : View(ctx) {
                 }
             }
         }
-        if (hit != null) { items.remove(hit); invalidate() }
+        if (hit != null) { items.remove(hit); notifyChange() }
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
@@ -195,10 +306,14 @@ class DrawView(ctx: Context, private val base: Bitmap) : View(ctx) {
         }
         // Once the pen has been used, a single finger/palm doesn't draw, so resting a hand doesn't scribble.
         if (stylusSeen && !isStylus) return true
-        if (e.pointerCount > 1) return true
+        if (e.pointerCount > 1 || !editingEnabled) return true
 
         val p = mapToImage(e.x, e.y)
-        val x = p[0]; val y = p[1]
+        val pdf = pdfPointBudget != null
+        val onPage = p[0] in 0f..base.width.toFloat() && p[1] in 0f..base.height.toFloat()
+        if (pdf && e.actionMasked == MotionEvent.ACTION_DOWN && !onPage) return true
+        val x = if (pdf) normalizedX(p[0]) * base.width else p[0]
+        val y = if (pdf) normalizedY(p[1]) * base.height else p[1]
 
         if (e.actionMasked == MotionEvent.ACTION_DOWN) {
             erasing = type == MotionEvent.TOOL_TYPE_ERASER ||
@@ -213,6 +328,7 @@ class DrawView(ctx: Context, private val base: Bitmap) : View(ctx) {
         if (tool == Tool.TEXT) {
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    textGesture = true
                     downX = e.x; downY = e.y; dragMoved = false; lastX = x; lastY = y
                     dragText = items.filterIsInstance<Item.Text>().lastOrNull { textBounds(it).contains(x, y) }
                 }
@@ -221,13 +337,16 @@ class DrawView(ctx: Context, private val base: Bitmap) : View(ctx) {
                     if (t != null && (dragMoved || abs(e.x - downX) + abs(e.y - downY) > 12)) {
                         dragMoved = true
                         t.x += x - lastX; t.y += y - lastY
+                        if (pdf) { t.x = normalizedX(t.x) * base.width; t.y = normalizedY(t.y) * base.height }
                         lastX = x; lastY = y
                         invalidate()
                     }
                 }
-                MotionEvent.ACTION_UP -> {
-                    if (!dragMoved) onTextRequest?.invoke(x, y, dragText)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (dragMoved) notifyChange()
+                    else if (textGesture && e.actionMasked == MotionEvent.ACTION_UP) onTextRequest?.invoke(x, y, dragText)
                     dragText = null
+                    textGesture = false
                 }
             }
             return true
@@ -235,6 +354,8 @@ class DrawView(ctx: Context, private val base: Bitmap) : View(ctx) {
 
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                pointLimit = pdfPointBudget?.invoke()?.coerceAtMost(PdfProtocol.MAX_STROKE_POINTS) ?: 0
+                if (pdf && pointLimit <= 0) return true
                 val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     style = Paint.Style.STROKE
                     strokeCap = Paint.Cap.ROUND
@@ -244,25 +365,40 @@ class DrawView(ctx: Context, private val base: Bitmap) : View(ctx) {
                     if (tool == Tool.HIGHLIGHT) { alpha = 90; strokeCap = Paint.Cap.SQUARE }
                 }
                 val path = Path().apply { moveTo(x, y); lineTo(x + 0.1f, y + 0.1f) }
-                current = Item.Stroke(path, paint).also { items.add(it) }
+                current = Item.Stroke(path, paint, if (pdf) ArrayList() else null).also {
+                    sample(it, x, y)
+                    items.add(it)
+                }
                 lastX = x; lastY = y
                 invalidate()
             }
             MotionEvent.ACTION_MOVE -> {
-                val path = current?.path ?: return true
-                for (i in 0 until e.historySize) {
-                    val hp = mapToImage(e.getHistoricalX(i), e.getHistoricalY(i))
-                    path.quadTo(lastX, lastY, (lastX + hp[0]) / 2, (lastY + hp[1]) / 2)
-                    lastX = hp[0]; lastY = hp[1]
+                val stroke = current ?: return true
+                fun advance(rawX: Float, rawY: Float) {
+                    if (!sample(stroke, rawX, rawY)) return
+                    val nextX = if (pdf) normalizedX(rawX) * base.width else rawX
+                    val nextY = if (pdf) normalizedY(rawY) * base.height else rawY
+                    stroke.path.quadTo(lastX, lastY, (lastX + nextX) / 2, (lastY + nextY) / 2)
+                    lastX = nextX
+                    lastY = nextY
                 }
-                path.quadTo(lastX, lastY, (lastX + x) / 2, (lastY + y) / 2)
-                lastX = x; lastY = y
+                for (i in 0 until e.historySize) {
+                    val point = mapToImage(e.getHistoricalX(i), e.getHistoricalY(i))
+                    advance(point[0], point[1])
+                }
+                advance(x, y)
                 invalidate()
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                current?.path?.lineTo(x, y)
+                val stroke = current ?: return true
+                if (pdf && e.actionMasked == MotionEvent.ACTION_CANCEL) {
+                    items.remove(stroke)
+                } else {
+                    if (sample(stroke, x, y)) stroke.path.lineTo(x, y)
+                    else stroke.path.lineTo(lastX, lastY)
+                }
                 current = null
-                invalidate()
+                notifyChange()
             }
         }
         return true

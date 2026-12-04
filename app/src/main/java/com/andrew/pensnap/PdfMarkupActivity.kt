@@ -10,12 +10,14 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.TextView
 import java.util.concurrent.Executors
 
@@ -26,18 +28,22 @@ class PdfMarkupActivity : Activity() {
     private var job: PdfInbox.Job? = null
     private var page = 0
     private var generation = 0
-    private var loading = true
     private var sending = false
     private var changed = false
-    private val strokes = ArrayList<PdfProtocol.Stroke>()
-    private lateinit var surface: PdfMarkupView
+    private val marksByPage = mutableMapOf<Int, List<PdfProtocol.Mark>>()
+    private var tool = Tool.PEN
+    private var color = Color.RED
+    private var sizeLevel = 1
+    private var draw: DrawView? = null
+    private lateinit var surface: FrameLayout
+    private lateinit var toolbar: MarkupToolbar
     private lateinit var documentName: TextView
     private lateinit var count: TextView
     private lateinit var message: TextView
     private lateinit var previous: Button
     private lateinit var next: Button
-    private lateinit var undo: Button
     private lateinit var send: Button
+    private lateinit var fitWidth: Button
     private val autosave = Runnable { saveDraft(false) }
     private val checkDelivery = object : Runnable {
         override fun run() {
@@ -46,13 +52,14 @@ class PdfMarkupActivity : Activity() {
                 val fresh = inbox.job(active.meta.id)
                 if (fresh == null) {
                     job = null
-                    surface.clearPage()
+                    clearPage()
                     message.text = "This PDF is no longer on the tablet."
+                    refresh()
                 } else if (fresh.phase != active.phase) {
                     job = fresh
-                    if (fresh.phase == PdfInbox.Phase.SAVED) message.text = "Saved to Downloads on your Mac."
+                    message.text = phaseMessage()
+                    refresh()
                 }
-                refresh()
             }
             main.postDelayed(this, 1_500)
         }
@@ -97,100 +104,119 @@ class PdfMarkupActivity : Activity() {
     override fun onDestroy() {
         ++generation
         main.removeCallbacksAndMessages(null)
-        surface.clearPage()
+        clearPage()
         worker.shutdown()
         super.onDestroy()
     }
 
     private fun buildView() {
-        val padding = dp(16)
+        val padding = markupDp(9)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0xFFF1F4F9.toInt())
-            setPadding(padding, padding, padding, padding)
+            setBackgroundColor(MarkupToolbar.CANVAS)
         }
         root.setOnApplyWindowInsetsListener { view, insets ->
             @Suppress("DEPRECATION")
-            view.setPadding(padding + insets.systemWindowInsetLeft, padding + insets.systemWindowInsetTop,
-                padding + insets.systemWindowInsetRight, padding + insets.systemWindowInsetBottom)
+            view.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop,
+                insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
             insets
         }
-        val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val header = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(padding, padding, padding, 0)
+            setBackgroundColor(MarkupToolbar.CHROME)
+        }
         documentName = TextView(this).apply {
             text = "PDF from PinShot"
-            textSize = 19f
+            textSize = 16f
             typeface = Typeface.DEFAULT_BOLD
             setSingleLine()
-            ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
-            setTextColor(0xFF17233A.toInt())
+            ellipsize = TextUtils.TruncateAt.MIDDLE
+            setTextColor(Color.WHITE)
+            setPadding(padding, 0, padding, 0)
         }
-        header.addView(documentName, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        header.addView(Button(this).apply { text = "Close"; setOnClickListener { finish() } })
+        header.addView(markupButton("✕  Close") { finish() })
+        header.addView(documentName, LinearLayout.LayoutParams(0, -2, 1f))
+        send = markupButton("Send Back to Mac", MarkupToolbar.ACCENT) {
+            if (canEdit() && marksByPage.isNotEmpty()) saveDraft(true)
+        }
+        header.addView(send)
         root.addView(header)
-        surface = PdfMarkupView(this).apply {
-            canStart = { canEdit() && strokes.size < PdfProtocol.MAX_STROKES && hasRoom() }
-            maxPoints = {
-                minOf(PdfProtocol.MAX_STROKE_POINTS, PdfProtocol.MAX_POINTS - strokes.sumOf { it.points.size / 2 })
-            }
-            commit = { points ->
-                if (canEdit()) {
-                    strokes.add(PdfProtocol.Stroke(page, points))
-                    refresh()
-                    scheduleSave()
-                }
-            }
+        toolbar = MarkupToolbar(this, showHistoryControls = false, editor = { draw })
+        root.addView(toolbar)
+        surface = FrameLayout(this)
+        root.addView(surface, LinearLayout.LayoutParams(-1, 0, 1f))
+        val footer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(padding, padding / 2, padding, padding / 2)
+            setBackgroundColor(MarkupToolbar.CHROME)
         }
-        root.addView(surface, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         val controls = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        previous = Button(this).apply { text = "Previous"; setOnClickListener { if (page > 0) showPage(page - 1) } }
-        next = Button(this).apply { text = "Next"; setOnClickListener { if (page + 1 < (job?.meta?.pages ?: 0)) showPage(page + 1) } }
-        count = TextView(this).apply { gravity = Gravity.CENTER; textSize = 14f; setTextColor(0xFF24344F.toInt()) }
+        previous = markupButton("‹  Previous") { if (page > 0) showPage(page - 1) }
+        next = markupButton("Next  ›") { if (page + 1 < (job?.meta?.pages ?: 0)) showPage(page + 1) }
+        count = TextView(this).apply { gravity = Gravity.CENTER; textSize = 14f; setTextColor(Color.WHITE) }
+        fitWidth = markupButton("Fit Width") { draw?.fitWidth() }
+        toolbar.fit.text = "Fit Page"
         controls.addView(previous)
-        controls.addView(count, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        controls.addView(toolbar.fit)
+        controls.addView(fitWidth)
+        controls.addView(count, LinearLayout.LayoutParams(0, -2, 1f))
+        controls.addView(toolbar.undo)
         controls.addView(next)
-        root.addView(controls)
-        val actions = LinearLayout(this).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
-        undo = Button(this).apply {
-            text = "Undo"
-            setOnClickListener {
-                val index = strokes.indexOfLast { it.page == page }
-                if (canEdit() && index >= 0) {
-                    strokes.removeAt(index)
-                    refresh()
-                    scheduleSave()
-                }
+        previous.contentDescription = "Previous page"
+        next.contentDescription = "Next page"
+        toolbar.fit.setOnClickListener { button ->
+            if (fitWidth.visibility == View.VISIBLE) draw?.resetZoom()
+            else PopupMenu(this, button).apply {
+                menu.add("Fit Page").setOnMenuItemClickListener { draw?.resetZoom(); true }
+                menu.add("Fit Width").setOnMenuItemClickListener { draw?.fitWidth(); true }
+                show()
             }
         }
-        send = Button(this).apply {
-            text = "Send Back to Mac"
-            setOnClickListener { if (canEdit() && strokes.isNotEmpty()) saveDraft(true) }
+        controls.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+            val compact = view.width < markupDp(540)
+            val wanted = if (compact) View.GONE else View.VISIBLE
+            if (fitWidth.visibility != wanted) {
+                fitWidth.visibility = wanted
+                toolbar.fit.text = if (compact) "Fit" else "Fit Page"
+                previous.text = if (compact) "‹" else "‹  Previous"
+                next.text = if (compact) "›" else "Next  ›"
+            }
         }
-        actions.addView(undo)
-        actions.addView(View(this), LinearLayout.LayoutParams(dp(8), 1))
-        actions.addView(send)
-        root.addView(actions)
+        footer.addView(controls)
         message = TextView(this).apply {
-            setTextColor(0xFF30455F.toInt()); textSize = 14f
-            minLines = 2
-            gravity = Gravity.CENTER_VERTICAL
+            setTextColor(0xFFD1D5DB.toInt())
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setPadding(padding, padding / 2, padding, padding / 2)
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
-        root.addView(message)
+        footer.addView(message)
+        root.addView(footer)
         setContentView(root)
     }
 
-    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+    private fun clearPage() {
+        draw?.let {
+            tool = it.tool
+            color = it.color
+            sizeLevel = it.sizeLevel
+            it.editingEnabled = false
+            it.onItemsChanged = null
+        }
+        draw = null
+        surface.removeAllViews()
+    }
 
     private fun load(intent: Intent, initialPage: Int) {
         val id = intent.getStringExtra(PdfInbox.EXTRA_ID)
         val active = id?.takeIf(PdfProtocol::validId)?.let(inbox::job)
         job = active
-        ++generation
-        loading = true
+        val request = ++generation
         sending = false
         changed = false
-        strokes.clear()
-        surface.clearPage()
+        marksByPage.clear()
+        clearPage()
         if (active == null) {
             message.text = "This PDF is no longer on the tablet."
             refresh()
@@ -198,13 +224,12 @@ class PdfMarkupActivity : Activity() {
         }
         documentName.text = active.meta.name
         message.text = "Opening PDF…"
-        val request = generation
         worker.execute {
             val saved = runCatching { inbox.readDraft(active.meta.id) }
             main.post {
                 if (generation != request || isDestroyed) return@post
                 saved.onSuccess {
-                    strokes.addAll(it)
+                    marksByPage.putAll(it.groupBy(PdfProtocol.Mark::page))
                     showPage(initialPage.coerceIn(0, active.meta.pages - 1))
                 }.onFailure {
                     message.text = "Pen Snap couldn’t load the saved markup."
@@ -218,8 +243,7 @@ class PdfMarkupActivity : Activity() {
     private fun showPage(index: Int) {
         val active = job ?: return
         page = index
-        loading = true
-        surface.clearPage()
+        clearPage()
         val request = ++generation
         refresh()
         worker.execute {
@@ -229,9 +253,28 @@ class PdfMarkupActivity : Activity() {
                     bitmap.getOrNull()?.recycle()
                     return@post
                 }
-                bitmap.onSuccess {
-                    surface.display(it)
-                    loading = false
+                bitmap.onSuccess { image ->
+                    val editor = DrawView(this, image).apply {
+                        contentDescription = "PDF markup canvas"
+                        tool = this@PdfMarkupActivity.tool
+                        color = this@PdfMarkupActivity.color
+                        sizeLevel = this@PdfMarkupActivity.sizeLevel
+                        pdfPointBudget = { if (markCount() < PdfProtocol.MAX_STROKES) PdfProtocol.MAX_POINTS - pointCount() else 0 }
+                        canAddText = { markCount() < PdfProtocol.MAX_STROKES }
+                        restoreMarkup(marksByPage[index].orEmpty())
+                    }
+                    editor.onTextRequest = { x, y, mark -> showMarkupText(editor, x, y, mark, PdfProtocol.MAX_TEXT) }
+                    editor.onItemsChanged = {
+                        if (draw === editor) {
+                            val marks = editor.markup(index)
+                            if (marks.isEmpty()) marksByPage.remove(index) else marksByPage[index] = marks
+                            scheduleSave()
+                            message.text = phaseMessage()
+                            refresh()
+                        }
+                    }
+                    surface.addView(editor, FrameLayout.LayoutParams(-1, -1))
+                    draw = editor
                     message.text = phaseMessage()
                 }.onFailure { message.text = "Pen Snap couldn’t display this page. Try another page." }
                 refresh()
@@ -244,7 +287,7 @@ class PdfMarkupActivity : Activity() {
         val renderer = try { PdfRenderer(descriptor) } catch (error: Exception) { descriptor.close(); throw error }
         renderer.use {
             it.openPage(index).use { pdfPage ->
-                val scale = 1_900f / maxOf(pdfPage.width, pdfPage.height)
+                val scale = 2_400f / maxOf(pdfPage.width, pdfPage.height)
                 val bitmap = Bitmap.createBitmap(
                     (pdfPage.width * scale).toInt().coerceAtLeast(1),
                     (pdfPage.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888
@@ -273,7 +316,7 @@ class PdfMarkupActivity : Activity() {
         main.removeCallbacks(autosave)
         changed = false
         sending = deliver
-        val copy = strokes.toList()
+        val copy = marksByPage.toSortedMap().values.flatten()
         if (deliver) { message.text = "Queueing markup for PinShot…"; refresh() }
         worker.execute {
             val result = runCatching { inbox.updateDraft(active.meta.id, copy, deliver) }
@@ -295,24 +338,31 @@ class PdfMarkupActivity : Activity() {
     }
 
     private fun phaseMessage(): String = when (job?.phase) {
-        PdfInbox.Phase.READY -> "Ready for PinShot. Keep both devices on the same Wi-Fi until the Mac saves it."
+        PdfInbox.Phase.READY -> "Ready for PinShot. Keep the updated Mac app open on the same Wi-Fi."
         PdfInbox.Phase.SAVED -> "Saved to Downloads on your Mac."
-        PdfInbox.Phase.EDITING ->
-            if (hasRoom() && strokes.size < PdfProtocol.MAX_STROKES) "Draw on the page with your pen. Undo applies to this page."
-            else "Markup limit reached. Undo a stroke or send your markup."
+        PdfInbox.Phase.EDITING -> if (markCount() >= PdfProtocol.MAX_STROKES || pointCount() >= PdfProtocol.MAX_POINTS)
+            "Markup limit reached. Erase or undo a mark, or send your markup."
+        else ""
         null -> "This PDF is no longer on the tablet."
     }
 
-    private fun hasRoom() = strokes.sumOf { it.points.size / 2 } < PdfProtocol.MAX_POINTS
-    private fun canEdit() = job?.phase == PdfInbox.Phase.EDITING && !loading && !sending
+    private fun markCount() = marksByPage.values.sumOf { it.size }
+    private fun pointCount() = marksByPage.values.sumOf { marks ->
+        marks.sumOf { (((it as? PdfProtocol.Mark.Stroke)?.points?.size) ?: 0) / 2 }
+    }
+
+    private fun canEdit() = job?.phase == PdfInbox.Phase.EDITING && draw != null && !sending
 
     private fun refresh() {
         val pages = job?.meta?.pages ?: 0
         count.text = if (pages > 0) "Page ${page + 1} of $pages" else ""
         previous.isEnabled = page > 0 && pages > 0
         next.isEnabled = page + 1 < pages
-        undo.isEnabled = canEdit() && strokes.any { it.page == page }
-        send.isEnabled = canEdit() && strokes.isNotEmpty()
-        surface.showInk(strokes.filter { it.page == page })
+        send.isEnabled = canEdit() && marksByPage.isNotEmpty()
+        fitWidth.isEnabled = draw != null
+        for (button in listOf(previous, next, send, fitWidth)) button.alpha = if (button.isEnabled) 1f else 0.45f
+        draw?.editingEnabled = canEdit()
+        toolbar.refresh()
+        message.visibility = if (message.text.isEmpty()) View.GONE else View.VISIBLE
     }
 }
