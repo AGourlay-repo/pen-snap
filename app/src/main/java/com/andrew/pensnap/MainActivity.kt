@@ -2,6 +2,9 @@ package com.andrew.pensnap
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
+import android.view.WindowManager
+import android.widget.Toast
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -20,6 +23,8 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var button: Button
     private lateinit var updateButton: Button
+    private lateinit var pdfPair: Button
+    private lateinit var pdfOpen: Button
     private lateinit var updateNote: TextView
     private var pending: Updater.Release? = null
     private var checkedOnce = false
@@ -50,6 +55,15 @@ class MainActivity : Activity() {
         root.addView(status)
         button = Button(this).apply { textSize = 20f }
         root.addView(button)
+        pdfPair = Button(this).apply { setOnClickListener { managePdfPairing() } }
+        pdfOpen = Button(this).apply {
+            text = "Open PDF from PinShot"
+            setOnClickListener { PdfInbox.get(this@MainActivity).latest()?.let { job ->
+                startActivity(PdfInbox.get(this@MainActivity).intent(job.meta.id))
+            } }
+        }
+        root.addView(pdfPair)
+        root.addView(pdfOpen)
         updateNote = TextView(this).apply {
             textSize = 15f
             setTextColor(Color.GRAY)
@@ -63,7 +77,7 @@ class MainActivity : Activity() {
             setOnClickListener { onUpdateTap() }
         }
         root.addView(updateButton)
-        setContentView(root)
+        setContentView(android.widget.ScrollView(this).apply { isFillViewport = true; addView(root) })
         showVersion()
 
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -78,6 +92,7 @@ class MainActivity : Activity() {
     }
 
     private fun refresh() {
+        refreshPdfButtons()
         when {
             !Settings.canDrawOverlays(this) -> {
                 status.text = "Step 1 of 2: allow Pen Snap to show its little bubble over other apps.\n\nTap the button, find Pen Snap, and switch it on. Then come back here."
@@ -87,7 +102,7 @@ class MainActivity : Activity() {
                 }
             }
             BubbleService.running -> {
-                status.text = "The pen bubble is on.\n\nTap it any time to grab the screen, draw or add text, then tap Copy or Send to Mac.\n\nShots sent from the Mac (PinShot) pop up as a notification while the bubble is on. Both need the same Wi-Fi.\n\nDrag the bubble to move it. Turn it off here or from the notification."
+                status.text = "The pen bubble is on.\n\nTap it any time to grab the screen, draw or add text, then tap Copy or Send to Mac.\n\nScreenshots and paired PDFs from PinShot arrive while the bubble is on. Keep both devices on the same Wi-Fi.\n\nDrag the bubble to move it. Turn it off here or from the notification."
                 button.text = "Turn bubble off"
                 button.setOnClickListener {
                     stopService(Intent(this, BubbleService::class.java))
@@ -100,6 +115,53 @@ class MainActivity : Activity() {
                 button.setOnClickListener { askCapture() }
             }
         }
+    }
+
+    private fun refreshPdfButtons() {
+        val inbox = PdfInbox.get(this)
+        pdfPair.text = if (inbox.paired()) "Manage PinShot Pairing" else "Pair with PinShot"
+        pdfOpen.visibility = if (inbox.latest() == null) android.view.View.GONE else android.view.View.VISIBLE
+    }
+
+    private fun managePdfPairing() {
+        val inbox = PdfInbox.get(this)
+        if (inbox.paired()) {
+            AlertDialog.Builder(this).setTitle("Forget this Mac?")
+                .setMessage("This clears the pairing and any PDF or markup currently stored in Pen Snap.")
+                .setPositiveButton("Forget Mac") { _, _ -> inbox.forget(); refreshPdfButtons() }
+                .setNegativeButton("Cancel", null).show()
+            return
+        }
+        val code = BubbleService.instance?.pdfLink?.pairingCode()
+        if (code == null) {
+            Toast.makeText(this, "Start the pen bubble and wait for it to join Wi-Fi, then try again.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val pad = (24 * resources.displayMetrics.density).toInt()
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, 0)
+            addView(TextView(this@MainActivity).apply {
+                text = "On the Mac, open Send Document to Tablet from the PinShot menu, then click Pair Tablet."
+                textSize = 16f
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = code.split("-").chunked(4).joinToString("\n") { it.joinToString("-") }
+                typeface = Typeface.MONOSPACE
+                textSize = 22f
+                gravity = Gravity.CENTER
+                setPadding(0, pad, 0, pad)
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = "This code can be used once and expires after 5 minutes."
+                textSize = 14f
+            })
+        }
+        val dialog = AlertDialog.Builder(this).setTitle("PinShot pairing code").setView(body)
+            .setPositiveButton("Done", null).create()
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.setOnDismissListener { refreshPdfButtons() }
+        dialog.show()
     }
 
     private fun showVersion() {

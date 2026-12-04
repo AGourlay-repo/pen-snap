@@ -93,6 +93,7 @@ class BubbleService : Service() {
         running = true
         instance = this
         link = WifiLink.Host(applicationContext).also { try { it.start() } catch (_: Exception) {} }
+        pdfLink = PdfHost(applicationContext).also { it.start() }
         return START_NOT_STICKY
     }
 
@@ -204,6 +205,8 @@ class BubbleService : Service() {
     }
 
     private var link: WifiLink.Host? = null
+    internal var pdfLink: PdfHost? = null
+        private set
 
     /** Called by the editor when it opens a shot sent from the Mac. */
     fun editorOpened() {
@@ -284,6 +287,7 @@ class BubbleService : Service() {
         running = false
         instance = null
         link?.stop(); link = null
+        pdfLink?.stop(); pdfLink = null
         bubble?.let { try { wm.removeView(it) } catch (_: Exception) {} }
         bubble = null
         display?.release(); display = null

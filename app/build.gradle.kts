@@ -11,16 +11,17 @@ android {
         applicationId = "com.andrew.pensnap"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "6"
+        versionCode = 7
+        versionName = "7"
     }
     // Signing key and password live outside the public repo (local.properties: pensnap.storePassword=...).
+    val signingDirectory = providers.gradleProperty("releaseSigningDirectory").orNull?.let(rootProject::file) ?: rootDir
     val props = Properties().apply {
-        rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
+        signingDirectory.resolve("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
     }
     signingConfigs {
         create("release") {
-            storeFile = rootProject.file("pensnap.keystore")
+            storeFile = signingDirectory.resolve("pensnap.keystore")
             storePassword = props.getProperty("pensnap.storePassword")
             keyAlias = "pensnap"
             keyPassword = props.getProperty("pensnap.storePassword")
