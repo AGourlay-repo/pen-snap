@@ -7,7 +7,7 @@ import android.view.WindowManager
 import android.widget.Toast
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
+import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
@@ -37,26 +37,26 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(pad, pad, pad, pad)
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(getColor(R.color.dark_surface))
         }
         root.addView(TextView(this).apply {
             text = "Pen Snap"
             textSize = 32f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.BLACK)
+            setTextColor(getColor(R.color.dark_text))
             gravity = Gravity.CENTER
         })
         status = TextView(this).apply {
             textSize = 18f
-            setTextColor(Color.DKGRAY)
+            setTextColor(getColor(R.color.dark_secondary))
             gravity = Gravity.CENTER
             setPadding(0, pad, 0, pad)
         }
         root.addView(status)
-        button = Button(this).apply { textSize = 20f }
+        button = homeButton().apply { textSize = 20f }
         root.addView(button)
-        pdfPair = Button(this).apply { setOnClickListener { managePdfPairing() } }
-        pdfOpen = Button(this).apply {
+        pdfPair = homeButton().apply { setOnClickListener { managePdfPairing() } }
+        pdfOpen = homeButton().apply {
             text = "Open PDF from PinShot"
             setOnClickListener { PdfInbox.get(this@MainActivity).latest()?.let { job ->
                 startActivity(PdfInbox.get(this@MainActivity).intent(job.meta.id))
@@ -66,12 +66,12 @@ class MainActivity : Activity() {
         root.addView(pdfOpen)
         updateNote = TextView(this).apply {
             textSize = 15f
-            setTextColor(Color.GRAY)
+            setTextColor(getColor(R.color.dark_secondary))
             gravity = Gravity.CENTER
             setPadding(0, pad * 2, 0, pad / 3)
         }
         root.addView(updateNote)
-        updateButton = Button(this).apply {
+        updateButton = homeButton().apply {
             textSize = 16f
             text = "Check for updates"
             setOnClickListener { onUpdateTap() }
@@ -83,6 +83,11 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+    }
+
+    private fun homeButton() = Button(this).apply {
+        backgroundTintList = ColorStateList.valueOf(getColor(R.color.dark_button))
+        setTextColor(getColor(R.color.dark_text))
     }
 
     override fun onResume() {

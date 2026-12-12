@@ -11,7 +11,7 @@
         android:label="Pen Snap"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        android:theme="@style/Theme.PenSnap">
 
         <activity
             android:name=".MainActivity"
@@ -31,7 +31,7 @@
             android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"
             android:windowSoftInputMode="adjustPan"
-            android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" />
+            android:theme="@style/Theme.PenSnap.Fullscreen" />
 
         <activity
             android:name=".PdfMarkupActivity"

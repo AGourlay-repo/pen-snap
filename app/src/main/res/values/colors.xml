@@ -1,1 +1,8 @@
-<resources><color name="brand">#FF2563EB</color></resources>
+<resources>
+    <color name="brand">#FF2563EB</color>
+    <color name="dark_surface">#FF111111</color>
+    <color name="dark_button">#FF2B2F36</color>
+    <color name="dark_text">#FFF4F5F7</color>
+    <color name="dark_secondary">#FFBDC4D0</color>
+    <color name="dark_accent">#FF93C5FD</color>
+</resources>
