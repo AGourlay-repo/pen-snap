@@ -11,8 +11,8 @@ android {
         applicationId = "com.andrew.pensnap"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "8"
+        versionCode = 9
+        versionName = "9"
     }
     // Signing key and password live outside the public repo (local.properties: pensnap.storePassword=...).
     val signingDirectory = providers.gradleProperty("releaseSigningDirectory").orNull?.let(rootProject::file) ?: rootDir
